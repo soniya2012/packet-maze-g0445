@@ -23,3 +23,12 @@ Packet Maze is a browser-based maze game where players navigate through levels, 
 3. Complete the objectives.
 4. Try to achieve the highest score!
 
+
+## 🎮 Play Packet Maze
+
+Play the game online:
+https://packet-maze-g0445.vercel.app
+
+## 🚀 Deployment
+Hosted on Vercel.
+
