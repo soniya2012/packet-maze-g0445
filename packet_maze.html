@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>G0455 Packet Maze</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            --bg: #f4f6fa;
+            --fg: #14202e;
+            --panel: #fff;
+            --accent: #2563eb;
+            --node: #e2e8f0
+        }
+
+        @media (prefers-color-scheme:dark) {
+            :root {
+                --bg: #0b1220;
+                --fg: #e6edf7;
+                --panel: #141e2f;
+                --accent: #60a5fa;
+                --node: #1e2b40
+            }
+        }
+
+        body {
+            margin: 0;
+            font-family: system-ui, sans-serif;
+            background: var(--bg);
+            color: var(--fg);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+            box-sizing: border-box;
+            padding: env(safe-area-inset-top, 0px) 12px env(safe-area-inset-bottom, 0px)
+        }
+
+        h1 {
+            font-size: 1.1rem;
+            margin: 12px 0 8px
+        }
+
+        #hud {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+            width: min(100%, 420px);
+            font-size: .75rem
+        }
+
+        #hud div {
+            background: var(--panel);
+            border-radius: 8px;
+            padding: 6px;
+            text-align: center
+        }
+
+        #hud b {
+            display: block;
+            font-size: 1rem
+        }
+
+        #prog {
+            margin: 8px 0 6px;
+            font-size: .9rem
+        }
+
+        canvas {
+            width: min(100%, 420px);
+            height: auto;
+            border-radius: 12px;
+            background: var(--panel);
+            touch-action: manipulation;
+            cursor: pointer
+        }
+
+        #msg {
+            min-height: 1.4em;
+            font-size: .9rem;
+            margin: 6px 4px;
+            text-align: center
+        }
+
+        .btns {
+            display: flex;
+            gap: 8px;
+            margin: 6px 0
+        }
+
+        button {
+            font: inherit;
+            padding: 8px 14px;
+            border-radius: 8px;
+            border: 0;
+            background: var(--accent);
+            color: #fff;
+            cursor: pointer
+        }
+
+        button.sec {
+            background: var(--node);
+            color: var(--fg)
+        }
+
+        .tip {
+            font-size: .75rem;
+            opacity: .7;
+            max-width: 420px;
+            text-align: center;
+            margin: 4px
+        }
+
+        #ov {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, .55);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+            box-sizing: border-box
+        }
+
+        #ov.show {
+            display: flex
+        }
+
+        #ov>div {
+            background: var(--panel);
+            padding: 20px;
+            border-radius: 12px;
+            text-align: center;
+            max-width: 320px
+        }
+    </style>
+</head>
+
+<body>
+    <h1>G0455 · Packet Maze</h1>
+    <div id="hud">
+        <div>Level<b id="lvl"></b></div>
+        <div>Phase<b id="ph"></b></div>
+        <div>Commitments<b id="goals"></b></div>
+        <div>Lives<b id="lives"></b></div>
+        <div>Score<b id="score"></b></div>
+        <div>Time<b id="time"></b></div>
+    </div>
+    <p id="prog"></p>
+    <canvas id="c" width="420" height="300"></canvas>
+    <p id="msg"></p>
+    <div class="btns">
+        <button id="restart" class="sec">Restart phase</button>
+        <button id="newg">New game</button>
+    </div>
+    <p class="tip">Tap ↻ nodes to rotate where packets go. Amber dots are queued packets. A packet blocked for 3 ticks
+        is dropped as congestion.</p>
+    <div id="ov">
+        <div>
+            <h2 id="ot"></h2>
+            <p id="ob"></p><button id="ok"></button>
+        </div>
+    </div>
+
+    <script>
+        const W = 7, H = 5, CAP = 2, TTL = 28, DIRS = [[0, 1], [1, 0], [0, -1], [-1, 0]];
+        // 5 levels. S = source, D = destination, o = switch (tap to rotate), # = wall
+        const LEVELS = [
+            ["SoooooD", "#######", "#######", "#######", "#######"],
+            ["S#ooo#D", "oo#o#oo", "ooooooo", "oo#o#oo", "D#ooo#S"],
+            ["So#oo#D", "oo#oo#o", "o#oooo#", "oooo#oo", "S#o#oDo"],
+            ["S#o#o#D", "ooooooo", "o#o#o#o", "ooooooo", "D#o#o#S"],
+            ["SoooooD", "o#o#o#o", "ooooooo", "o#o#o#o", "DoooooS"]
+        ];
+        // 4 phases per level; each phase's delivery quota. Row sums = 6 commitments per level, 30 total.
+        const QUOTA = [[2, 2, 1, 1], [2, 1, 2, 1], [2, 2, 1, 1], [1, 2, 2, 1], [2, 2, 1, 1]];
+
+        const $ = id => document.getElementById(id);
+        const cv = $('c'), ctx = cv.getContext('2d');
+        let S, nodes = [], ckpt, tickNo = 0, acc = 0, last = 0, paused = true, phaseLost = 0;
+
+        function quota() { return QUOTA[S.lvl][S.ph]; }
+        function msg(t) { $('msg').textContent = t; }
+        function fmt(ms) { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+
+        function valid(r, c) {
+            const out = [];
+            if (!nodes[r][c] || nodes[r][c].type === 'D') return out;
+            DIRS.forEach((d, i) => { const rr = r + d[0], cc = c + d[1]; if (rr >= 0 && rr < H && cc >= 0 && cc < W && nodes[rr][cc]) out.push(i); });
+            return out;
+        }
+
+        function build() {
+            const L = LEVELS[S.lvl]; nodes = [];
+            for (let r = 0; r < H; r++) {
+                nodes.push([]); for (let c = 0; c < W; c++) {
+                    const ch = L[r][c];
+                    nodes[r].push(ch === '#' ? null : { type: ch, q: [], dir: 0, flash: 0 });
+                }
+            }
+            for (let r = 0; r < H; r++)for (let c = 0; c < W; c++) {
+                const n = nodes[r][c];
+                if (n && n.type !== 'D') { const v = valid(r, c); n.dir = v.length ? v[0] : -1; }
+            }
+        }
+
+        function ov(title, body, label, fn) {
+            $('ot').textContent = title; $('ob').textContent = body;
+            const b = $('ok'); b.textContent = label; b.onclick = fn;
+            $('ov').classList.add('show'); paused = true;
+        }
+
+        function startPhase() {
+            S.inFlight = 0; S.delivered = 0; S.lost = 0; phaseLost = 0; tickNo = 0; acc = 0;
+            build();
+            ckpt = { lvl: S.lvl, ph: S.ph, score: S.score, goals: S.goals };
+            $('ov').classList.remove('show'); paused = false;
+            msg(`Level ${S.lvl + 1}, phase ${S.ph + 1}: deliver ${quota()} packets.`);
+        }
+
+        function restore() {
+            S.lvl = ckpt.lvl; S.ph = ckpt.ph; S.lives = 3; S.score = ckpt.score; S.goals = ckpt.goals;
+            startPhase();
+        }
+
+        function newGame() {
+            S = { lvl: 0, ph: 0, lives: 3, score: 0, goals: 0, time: 0, delivered: 0, inFlight: 0, lost: 0 };
+            startPhase();
+        }
+
+        function loseOne(n, why) {
+            n.flash = 1; S.inFlight--; S.lost++; phaseLost++; S.lives--; msg(why);
+        }
+        function deliver() {
+            S.inFlight--; S.delivered++; S.goals++; S.score += 100; msg('Packet delivered +100');
+        }
+
+        function endGame() {
+            paused = true;
+            ov('Out of lives', `Congestion and timeouts used up your lives. Retry level ${S.lvl + 1}, phase ${S.ph + 1} from its checkpoint.`, 'Retry from checkpoint', restore);
+        }
+
+        function phaseDone() {
+            const clean = phaseLost === 0;
+            if (clean) S.score += 50;
+            if (S.lvl === 4 && S.ph === 3) {
+                return ov('All 5 levels cleared!', `Score ${S.score} · Time ${fmt(S.time)} · Commitments ${S.goals}/30`, 'Play again', newGame);
+            }
+            const nl = S.ph === 3 ? S.lvl + 1 : S.lvl, np = S.ph === 3 ? 0 : S.ph + 1;
+            ov('Checkpoint reached', `Phase cleared${clean ? ' with zero losses (+50)' : ''}. Next: level ${nl + 1}, phase ${np + 1}.`, 'Continue', () => { S.lvl = nl; S.ph = np; startPhase(); });
+        }
+
+        function tick() {
+            tickNo++;
+            const q = quota();
+            // spawn packets at sources, gated by remaining quota and in-flight cap
+            nodes.forEach(row => row.forEach(n => {
+                if (n && n.type === 'S' && n.q.length < CAP && S.inFlight < 3 && S.delivered + S.inFlight < q + S.lost) {
+                    n.q.push({ ttl: TTL, wait: 0, t: 0 }); S.inFlight++;
+                }
+            }));
+            // each node forwards its head packet one hop per tick
+            nodes.forEach((row, r) => row.forEach((n, c) => {
+                if (!n || n.type === 'D' || !n.q.length || n.dir < 0) return;
+                const p = n.q[0]; if (p.t === tickNo) return;
+                const d = DIRS[n.dir], t = nodes[r + d[0]][c + d[1]];
+                if (t.type !== 'D' && t.q.length >= CAP) {
+                    p.wait++; t.flash = 1;
+                    if (p.wait >= 3) { n.q.shift(); loseOne(n, 'Congestion! A packet was dropped.'); }
+                    return;
+                }
+                n.q.shift(); p.wait = 0; p.ttl--;
+                if (p.ttl <= 0) { loseOne(n, 'Packet timed out.'); return; }
+                if (t.type === 'D') { deliver(); return; }
+                p.t = tickNo; t.q.push(p);
+            }));
+            if (S.lives <= 0) { S.lives = 0; return endGame(); }
+            if (S.delivered >= q) phaseDone();
+        }
+
+        // tap a switch to rotate its output to the next valid neighbour
+        cv.addEventListener('pointerdown', e => {
+            if (paused) return;
+            const rect = cv.getBoundingClientRect();
+            const x = (e.clientX - rect.left) * cv.width / rect.width, y = (e.clientY - rect.top) * cv.height / rect.height;
+            const c = Math.floor(x / (cv.width / W)), r = Math.floor(y / (cv.height / H));
+            const n = nodes[r] && nodes[r][c];
+            if (n && n.type === 'o') {
+                const v = valid(r, c);
+                if (v.length) n.dir = v[(v.indexOf(n.dir) + 1) % v.length];
+            }
+        });
+
+        function draw() {
+            const L = LEVELS[S.lvl], CW = cv.width / W, CH = cv.height / H;
+            ctx.clearRect(0, 0, cv.width, cv.height);
+            ctx.lineCap = 'round';
+            for (let r = 0; r < H; r++)for (let c = 0; c < W; c++) {
+                if (L[r][c] === '#') { ctx.fillStyle = '#334155'; ctx.fillRect(c * CW + 4, r * CH + 4, CW - 8, CH - 8); }
+            }
+            // active links
+            nodes.forEach((row, r) => row.forEach((n, c) => {
+                if (!n || n.dir < 0 || n.type === 'D') return;
+                const d = DIRS[n.dir], x1 = c * CW + CW / 2, y1 = r * CH + CH / 2, x2 = x1 + d[1] * CW, y2 = y1 + d[0] * CH;
+                ctx.strokeStyle = n.flash > 0 ? '#ef4444' : '#94a3b8'; ctx.lineWidth = 5;
+                ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+                ctx.fillStyle = ctx.strokeStyle; ctx.beginPath();
+                ctx.arc(x1 + d[1] * CW * 0.7, y1 + d[0] * CH * 0.7, 4, 0, 7); ctx.fill();
+            }));
+            // nodes and queued packets
+            nodes.forEach((row, r) => row.forEach((n, c) => {
+                if (!n) return;
+                const x = c * CW + CW / 2, y = r * CH + CH / 2;
+                ctx.beginPath(); ctx.arc(x, y, 14, 0, 7);
+                ctx.fillStyle = n.flash > 0 ? '#ef4444' : n.type === 'S' ? '#22c55e' : n.type === 'D' ? '#8b5cf6' : '#2563eb';
+                ctx.fill();
+                ctx.fillStyle = '#fff'; ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+                ctx.fillText(n.type === 'o' ? '↻' : n.type, x, y);
+                n.q.forEach((p, i) => { ctx.beginPath(); ctx.arc(x - 9 + i * 18, y + 24, 5, 0, 7); ctx.fillStyle = '#f59e0b'; ctx.fill(); });
+                n.flash = Math.max(0, n.flash - 0.04);
+            }));
+        }
+
+        function hud() {
+            $('lvl').textContent = `${S.lvl + 1}/5`;
+            $('ph').textContent = `${S.ph + 1}/4`;
+            $('goals').textContent = `${S.goals}/30`;
+            $('lives').textContent = '♥'.repeat(S.lives) || '–';
+            $('score').textContent = S.score;
+            $('time').textContent = fmt(S.time);
+            $('prog').textContent = `Phase deliveries: ${S.delivered} / ${quota()}`;
+        }
+
+        function frame(ts) {
+            const dt = last ? Math.min(ts - last, 100) : 0; last = ts;
+            if (!paused) {
+                S.time += dt; acc += dt;
+                const ms = Math.max(450, 900 - S.lvl * 90 - S.ph * 30);
+                if (acc >= ms) { acc = 0; tick(); }
+            }
+            draw(); hud();
+            requestAnimationFrame(frame);
+        }
+
+        $('restart').onclick = restore;
+        $('newg').onclick = newGame;
+        newGame();
+        requestAnimationFrame(frame);
+    </script>
+</body>
+
+</html>
