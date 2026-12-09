@@ -1,0 +1,23 @@
+
+{
+  "gameName": "Packet Maze",
+  "version": "1.0.0",
+  "settings": {
+    "totalLevels": 5,
+    "initialLives": 3,
+    "timerEnabled": true,
+    "soundEnabled": true
+  },
+  "controls": {
+    "up": "ArrowUp",
+    "down": "ArrowDown",
+    "left": "ArrowLeft",
+    "right": "ArrowRight"
+  },
+  "features": {
+    "scoreTracking": true,
+    "levelProgression": true,
+    "timer": true,
+    "objectives": true
+  }
+}
