@@ -1,0 +1,12 @@
+
+{
+  "name": "Packet Maze",
+  "short_name": "Packet Maze",
+  "description": "A fun 2D browser-based maze game",
+  "start_url": "./packet_maze.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#2563eb"
+}
